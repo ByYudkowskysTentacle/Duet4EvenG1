@@ -89,7 +89,7 @@ public final class RelayClient {
 
     /// `POST /v1/device/instruction`. Text is capped at 4000 characters client-side too.
     public func sendInstruction(sessionId: String, text: String) async throws -> ActionResponse {
-        let body = InstructionBody(sessionId: sessionId, text: String(text.prefix(maxInstructionLength)))
+        let body = InstructionBody(sessionId: sessionId, text: Self.capInstruction(text))
         return try await action("v1/device/instruction", body)
     }
 
@@ -102,6 +102,14 @@ public final class RelayClient {
     public func registerPushToken(_ token: String, environment: PushEnvironment) async throws {
         let body = try encoder.encode(PushTokenBody(token: token, environment: environment))
         _ = try await send(endpoint.request(endpoint.url("v1/device/push-token"), method: "POST", body: body))
+    }
+
+    /// 4000 characters (protocol rule), and at most 12 000 UTF-8 bytes so the JSON
+    /// body stays under the relay's 16 KiB request limit even with escaping.
+    public static func capInstruction(_ text: String) -> String {
+        var t = String(text.prefix(maxInstructionLength))
+        while t.utf8.count > 12_000 { t.removeLast() }
+        return t
     }
 
     // MARK: - Helpers

@@ -130,6 +130,37 @@ final class GlassesCoreTests: XCTestCase {
         guard case .reading(_, .alert) = core.mode else { return XCTFail() }
     }
 
+    func testPermissionAlertWithoutRequestIdIsReadOnlyAndReplaced() {
+        var core = makeCore()
+        _ = core.handle(.relay(.session(session("s1"))), now: now)
+        let hook = core.handle(.relay(.alert(alert("h1", kind: .permission, body: "Needs permission"))), now: now)
+        XCTAssertTrue(shownText(hook)?.contains("Answer at the terminal") == true)
+        XCTAssertTrue(core.handle(.tap(.left), now: now).allSatisfy {
+            if case .sendVerdict = $0 { return false } else { return true }
+        }, "no verdict without a request_id")
+
+        // Show it again, then the channel's alert with a request_id replaces it.
+        var core2 = makeCore()
+        _ = core2.handle(.relay(.session(session("s1"))), now: now)
+        _ = core2.handle(.relay(.alert(alert("h1", kind: .permission, body: "Needs permission"))), now: now)
+        let req = PermissionRequest(requestId: "abcde", toolName: "Bash", description: "", inputPreview: "ls")
+        _ = core2.handle(.relay(.session(session("s1", pending: req))), now: now)
+        let channel = core2.handle(.relay(.alert(alert("p1", kind: .permission, requestId: "abcde"))), now: now)
+        XCTAssertTrue(shownText(channel)?.contains("wants Bash") == true)
+        guard case .permission = core2.mode else { return XCTFail("channel alert should replace the hook alert") }
+
+        // A late hook alert for a session that already has a pending request is ignored.
+        XCTAssertTrue(core2.handle(.relay(.alert(alert("h2", kind: .permission, body: "x"))), now: now).isEmpty)
+        XCTAssertTrue(core2.queue.isEmpty)
+    }
+
+    func testSnapshotRemovesEndedSessions() {
+        var core = makeCore()
+        _ = core.handle(.relay(.snapshot([session("s1"), session("s2")])), now: now)
+        _ = core.handle(.relay(.snapshot([session("s2")])), now: now)
+        XCTAssertEqual(core.store.ordered.map(\.sessionId), ["s2"])
+    }
+
     // MARK: Board
 
     func testBoardCursorAndDetails() {

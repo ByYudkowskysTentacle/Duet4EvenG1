@@ -323,18 +323,35 @@ Points the device side had to interpret (no changes made to the document):
   the alert body with deny only, and upgrades to the full request (with allow)
   when the session update arrives. The current relay sends the session first.
 - **Permission alerts without `request_id`** (from the `Notification` hook when
-  no channel is attached) are possible; the app shows them read-only.
+  no channel is attached) are possible; the app shows them as "Answer at the
+  terminal" with neither allow nor deny. The same prompt can produce one alert
+  without and one with a `request_id`: the second replaces the first on screen
+  and in the queue, and a request-less alert is ignored while the session
+  already has a `pending_permission`.
+- **`snapshot` at any time.** The relay sends a full snapshot whenever it drops
+  ended sessions, not only on connect; the app always treats it as a full
+  replacement.
+- **Extra error codes** `bad_request` and `delivery_failed` exist beyond the
+  four in the protocol; `error` is decoded as a free string, so any code works.
+- **`ok` for an instruction** means "forwarded to the computer", not "Claude read
+  it"; the glasses say "Forwarded."
+- **16 KiB request limit.** Instructions are capped at 4000 characters and
+  12 000 UTF-8 bytes before sending (`RelayClient.capInstruction`); POST bodies
+  are sent as `application/json`.
 - **`input_preview` completeness.** The protocol does not say whether it is the
   full command or truncated. "Allow after the last page" only covers what the
   relay sends.
-- **`since` semantics** (`>` or `>=`) were not specified; the relay uses `>`
-  with strictly increasing timestamps. The app also de-duplicates by alert id.
+- **`since` semantics** (`>` or `>=`) were not specified in PROTOCOL.md; the
+  relay uses `>` with strictly increasing `created_at`, so the last seen
+  `created_at` is the cursor (persisted across launches). The app also
+  de-duplicates by alert id.
 - **HTTP status with `{ ok: false }`** is not specified; the client reads the
   body whatever the status, and treats 401 separately.
 - **No application keepalive** is defined on `/v1/device`; the client sends
   WebSocket pings every 25 s.
-- **Push payload** is not part of the protocol; the app relies on
-  `content-available: 1` to be woken (the relay sets it).
+- **Push payload** is not part of the protocol. The relay's pushes carry only the
+  session name and alert kind by default, plus `content-available: 1`; the app
+  never reads the payload and always fetches `/v1/alerts?since=` instead.
 - **Clock skew.** The 10-minute stale-alert rule compares the relay's
   `created_at` with the phone's clock.
 - The app sends verdicts and instructions over REST, not the WebSocket

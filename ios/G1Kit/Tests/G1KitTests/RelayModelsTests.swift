@@ -73,4 +73,14 @@ final class RelayModelsTests: XCTestCase {
         XCTAssertEqual(local.webSocketURL()?.absoluteString, "ws://192.168.1.5:8787/v1/device")
         XCTAssertEqual(e.request(e.url("v1/sessions")).value(forHTTPHeaderField: "Authorization"), "Bearer tok")
     }
+
+    func testInstructionCap() {
+        XCTAssertEqual(RelayClient.capInstruction(String(repeating: "a", count: 5000)).count, 4000)
+        XCTAssertLessThanOrEqual(RelayClient.capInstruction(String(repeating: "\u{1F600}", count: 4000)).utf8.count, 12_000)
+    }
+
+    func testUnknownErrorCodeDecodes() throws {
+        let r = try JSONDecoder().decode(ActionResponse.self, from: Data(#"{"ok":false,"error":"delivery_failed"}"#.utf8))
+        XCTAssertEqual(r, ActionResponse(ok: false, error: "delivery_failed"))
+    }
 }

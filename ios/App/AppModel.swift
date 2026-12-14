@@ -222,7 +222,7 @@ final class AppModel: ObservableObject {
             }
         case let .sendInstruction(sessionId, text):
             Task {
-                await runAction("Sent.") { client in
+                await runAction("Forwarded.") { client in
                     try await client.sendInstruction(sessionId: sessionId, text: text)
                 }
             }
@@ -233,7 +233,7 @@ final class AppModel: ObservableObject {
         guard let client else { return feed(.actionResult("Relay not configured.")) }
         do {
             let r = try await call(client)
-            feed(.actionResult(r.ok ? success : "Failed: \(r.error ?? "unknown")"))
+            feed(.actionResult(r.ok ? success : "Failed: \(Self.explain(r.error))"))
         } catch {
             feed(.actionResult("Failed: \(error.localizedDescription)"))
         }
@@ -333,6 +333,19 @@ final class AppModel: ObservableObject {
     }
 
     static func nowMs() -> Int64 { Int64(Date().timeIntervalSince1970 * 1000) }
+
+    /// Relay error codes (docs/PROTOCOL.md plus `bad_request`, `delivery_failed`);
+    /// unknown codes are shown as they are.
+    private static func explain(_ code: String?) -> String {
+        switch code {
+        case "not_controllable": return "no channel on that session"
+        case "unknown_session": return "session gone"
+        case "no_pending_request", "stale_request": return "prompt already answered"
+        case "delivery_failed": return "computer did not receive it"
+        case "bad_request": return "relay rejected the request"
+        default: return code ?? "unknown"
+        }
+    }
 
     private static func parseTools(_ s: String) -> Set<String> {
         Set(s.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })

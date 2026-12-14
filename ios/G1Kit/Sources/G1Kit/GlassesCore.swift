@@ -117,6 +117,8 @@ public struct GlassesCore {
     public private(set) var selectedSessionId: String?
     public var config: CoreConfig
     private let wrap: (String) -> [String]
+    /// The alert most recently presented; meaningful while mode is `.reading(_, .alert)`.
+    private var shownAlert: Alert?
 
     public init(config: CoreConfig = CoreConfig(), latestAlertAt: Int64 = 0, wrap: @escaping (String) -> [String]) {
         self.config = config
@@ -184,6 +186,19 @@ public struct GlassesCore {
     private mutating func receive(_ alert: Alert, now: Int64) -> [CoreEffect] {
         guard store.recordAlert(alert) else { return [] }
         guard now - alert.createdAt <= config.staleAlertAgeMs else { return [] }
+        if alert.kind == .permission {
+            // One prompt can produce two alerts: a hook alert without request_id and a
+            // channel alert with one. Prefer the one with a request_id.
+            if alert.requestId == nil {
+                if store.sessions[alert.sessionId]?.pendingPermission != nil { return [] }
+            } else {
+                queue.removeAll { Self.isReadOnlyPermission($0, for: alert.sessionId) }
+                if case .reading(_, .alert) = mode, let shown = shownAlert,
+                   Self.isReadOnlyPermission(shown, for: alert.sessionId) {
+                    return present(alert, now: now)
+                }
+            }
+        }
         switch mode {
         case .idle, .board, .reading(_, .details), .reading(_, .notice):
             return present(alert, now: now)
@@ -193,8 +208,13 @@ public struct GlassesCore {
         }
     }
 
+    private static func isReadOnlyPermission(_ a: Alert, for sessionId: String) -> Bool {
+        a.kind == .permission && a.requestId == nil && a.sessionId == sessionId
+    }
+
     private mutating func present(_ alert: Alert, now: Int64) -> [CoreEffect] {
         selectedSessionId = alert.sessionId
+        shownAlert = alert
         let session = store.sessions[alert.sessionId]
         if alert.kind == .permission, let rid = alert.requestId, session?.controllable == true {
             let pending = session?.pendingPermission?.requestId == rid ? session?.pendingPermission : nil
@@ -202,7 +222,8 @@ public struct GlassesCore {
         } else {
             var text = "\(alert.title): \(alert.body)"
             if alert.kind == .permission {
-                text += "\n(Answer at the computer: no channel attached.)"
+                // No request_id (no channel) or not controllable: neither allow nor deny.
+                text += "\n(Answer at the terminal.)"
             }
             mode = .reading(Pager(lines: wrap(text), perPage: config.contentLines), .alert)
         }

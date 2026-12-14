@@ -215,7 +215,9 @@ public struct VerdictBody: Encodable, Equatable {
 }
 
 /// `{ ok, error? }`. Error codes from the protocol: `not_controllable`,
-/// `unknown_session`, `no_pending_request`, `stale_request`.
+/// `unknown_session`, `no_pending_request`, `stale_request`; the relay also sends
+/// `bad_request` and `delivery_failed`. Kept as a plain string so unknown codes decode.
+/// For an instruction, `ok` means "forwarded to the computer", not "Claude read it".
 public struct ActionResponse: Decodable, Equatable, Sendable {
     public var ok: Bool
     public var error: String?
