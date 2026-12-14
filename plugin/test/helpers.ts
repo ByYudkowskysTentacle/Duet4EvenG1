@@ -49,6 +49,8 @@ export class MockRelay {
   /** Every upgrade attempt, accepted or not, with its time. */
   attempts: { at: number; auth: string | undefined }[] = [];
   rejectWith: number | null = null;
+  /** Called when a connection sends hello (e.g. to close it with a relay close code). */
+  onHello: ((conn: RelayConn) => void) | null = null;
   private wss!: WebSocketServer;
   port = 0;
 
@@ -73,7 +75,11 @@ export class MockRelay {
         closed: false,
       };
       r.conns.push(conn);
-      ws.on("message", (d) => conn.frames.push(JSON.parse(d.toString())));
+      ws.on("message", (d) => {
+        const f = JSON.parse(d.toString());
+        conn.frames.push(f);
+        if (f.type === "hello") r.onHello?.(conn);
+      });
       ws.on("close", () => (conn.closed = true));
     });
     await once(r.wss, "listening");

@@ -17,6 +17,7 @@ function envFor(relay: MockRelay | string, extra: Record<string, string | undefi
     G1_RECONNECT_MIN_MS: "50",
     G1_RECONNECT_MAX_MS: "400",
     G1_HEARTBEAT_MS: "0",
+    G1_CHANNEL: "1", // the test runner is the parent, not a claude started with the channel flag
     ...extra,
   };
 }
@@ -281,9 +282,99 @@ describe("reconnect", () => {
   });
 });
 
+describe("relay behaviours beyond docs/PROTOCOL.md (relay/README.md)", () => {
+  it("treats repeated hello_ok, with and without session_id, as status updates", async () => {
+    const relay = await startRelay();
+    const h = await startChannel(envFor(relay));
+    const conn = await relay.connection(1);
+    relay.send(conn, { type: "hello_ok" });
+    relay.send(conn, { type: "hello_ok", session_id: SESSION });
+    relay.send(conn, { type: "hello_ok" });
+    relay.send(conn, { type: "hello_ok", session_id: "after-clear" });
+    relay.send(conn, { type: "instruction", message_id: "m-x", text: "works" });
+    await waitFor(() => h.channelEvents.length === 1, "instruction after hello_oks");
+    assert.match(h.stderr, /holds channel, not yet bound/);
+    assert.match(h.stderr, /bound channel to session after-clear/);
+    assert.doesNotMatch(h.stderr, / error /);
+    assert.equal(relay.conns.length, 1, "no reconnect");
+  });
+
+  it("backs off on deliberate close codes such as 4009 and reports each kind once", async () => {
+    const relay = await startRelay();
+    relay.onHello = (conn) => conn.ws.close(4009, "session already has a channel");
+    const h = await startChannel(envFor(relay, { G1_RECONNECT_MIN_MS: "20", G1_RECONNECT_MAX_MS: "200" }));
+    await waitFor(() => relay.conns.length >= 6, "6 attempts", 6000);
+    const gaps = relay.attempts.slice(1).map((a, i) => a.at - relay.attempts[i].at);
+    assert.ok(gaps[gaps.length - 1] >= 100, `backoff grew: ${gaps.join(",")}`);
+    assert.equal(h.stderr.match(/4009/g)?.length, 1);
+    // Every reconnect keeps the same channel_id, so the relay can keep the binding.
+    const ids = new Set(relay.conns.map((c) => c.frames[0]?.channel_id));
+    assert.equal(ids.size, 1);
+  });
+
+  it("keeps frames under the relay's size limits", async () => {
+    const relay = await startRelay();
+    const h = await startChannel(envFor(relay));
+    const conn = await relay.connection(1);
+    const res: any = await h.reply("x".repeat(10_000));
+    assert.match(res.content[0].text, /cut to 4000/);
+    const reply = await waitFor(() => conn.frames.find((f) => f.type === "reply"), "reply");
+    assert.equal(reply.text.length, 4000);
+    await h.permissionRequest({ request_id: "vwxyz", tool_name: "Write", description: "d".repeat(9000), input_preview: "p".repeat(20_000) });
+    const pr = await waitFor(() => conn.frames.find((f) => f.type === "permission_request"), "permission_request");
+    assert.equal(pr.request.input_preview.length, 8000);
+    assert.equal(pr.request.description.length, 8000);
+    assert.equal(conn.closed, false);
+  });
+});
+
+describe("channel opt-in detection", () => {
+  // Spawn the server under a bash parent whose command line does or does not carry
+  // the development-channels flag, as Claude Code's own command line would.
+  async function underParent(parentArgs: string[], relay: MockRelay) {
+    const { cmd, args } = serverCommand();
+    const quoted = [cmd, ...args].map((a) => `'${a}'`).join(" ");
+    const env = baseEnv({ ...envFor(relay), G1_CHANNEL: undefined });
+    const child = spawn("bash", ["-c", `${quoted}; true`, ...parentArgs], { env, stdio: ["pipe", "pipe", "pipe"] });
+    let stderr = "";
+    child.stderr.on("data", (d) => (stderr += d));
+    child.stdin.write(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "initialize",
+        params: { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "t", version: "1" } },
+      }) + "\n",
+    );
+    return { child, stderr: () => stderr };
+  }
+
+  it("connects when the parent was started with --dangerously-load-development-channels plugin:g1@...", async () => {
+    const relay = await startRelay();
+    const p = await underParent(["claude", "--dangerously-load-development-channels", "plugin:g1@g1-local"], relay);
+    try {
+      await relay.connection(1);
+    } finally {
+      p.child.stdin.end();
+    }
+  });
+
+  it("stays off the relay in a session started without the channel flag", async () => {
+    const relay = await startRelay();
+    const p = await underParent(["claude", "--plugin-dir", "/x"], relay);
+    try {
+      await waitFor(() => /not connecting to the relay/.test(p.stderr()), "opt-out log line");
+      await sleep(300);
+      assert.equal(relay.attempts.length, 0);
+    } finally {
+      p.child.stdin.end();
+    }
+  });
+});
+
 describe("configuration and lifecycle", () => {
   it("runs without relay settings, and the reply tool explains what is missing", async () => {
-    const h = await startChannel({ CLAUDE_PROJECT_DIR: PROJECT });
+    const h = await startChannel({ CLAUDE_PROJECT_DIR: PROJECT, G1_CHANNEL: "1" });
     const res: any = await h.reply("hello");
     assert.equal(res.isError, true);
     assert.match(res.content[0].text, /G1_RELAY_URL/);

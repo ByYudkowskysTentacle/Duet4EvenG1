@@ -64,6 +64,7 @@ describe("channel server against the real relay", { skip: available ? false : ".
       CLAUDE_PROJECT_DIR: PROJECT,
       G1_RECONNECT_MIN_MS: "50",
       G1_RECONNECT_MAX_MS: "500",
+      G1_CHANNEL: "1",
     });
     try {
       // Bound: the session becomes controllable.
@@ -115,6 +116,7 @@ describe("channel server against the real relay", { skip: available ? false : ".
         CLAUDE_PROJECT_DIR: PROJECT,
         G1_RECONNECT_MIN_MS: "50",
         G1_RECONNECT_MAX_MS: "400",
+        G1_CHANNEL: "1",
       });
       try {
         await waitFor(() => /4009/.test(intruder.stderr), "4009 close reported", 5000);

@@ -14,7 +14,9 @@
     "configure": "node scripts/configure-hooks.mjs",
     "test": "node --test --test-concurrency=1 test/*.test.ts",
     "test:bun": "G1_TEST_RUNTIME=bun node --test --test-concurrency=1 test/channel.test.ts",
-    "validate": "node scripts/configure-hooks.mjs --check && claude plugin validate ."
+    "test:cli": "G1_TEST_CLAUDE_CLI=1 node --test --test-concurrency=1 test/plugin.test.ts",
+    "test:interactive": "python3 test/interactive/run.py",
+    "validate": "node scripts/configure-hooks.mjs --check && claude plugin validate .claude-plugin/plugin.json"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",

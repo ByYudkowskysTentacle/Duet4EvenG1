@@ -10,7 +10,7 @@ export const SERVER_NAME = "g1";
 export const SERVER_VERSION = "0.1.0";
 
 export const INSTRUCTIONS = [
-  'Messages in <channel source="...g1..."> tags come from the user, who is away from the keyboard and speaking through Even G1 smart glasses.',
+  'Messages in <channel> tags from the g1 channel (source "plugin:g1:g1", with via="g1_glasses") come from the user, who is away from the keyboard and speaking through Even G1 smart glasses.',
   "Each message is a voice transcript the user confirmed before sending, so expect short, informal text and occasional transcription mistakes; read it as the user's own instruction for this session.",
   "When you finish what the message asks, or need to tell the user something, call the g1 reply tool.",
   "The glasses show about five short lines on a tiny display, so a reply must be very short: one or two plain sentences, ideally under 200 characters.",
@@ -84,7 +84,7 @@ export function createChannelServer(getRelay: () => RelayLink | null, configProb
     if (!relay) {
       return {
         isError: true,
-        content: [{ type: "text", text: `g1 relay is not configured: ${configProblems.join("; ")}` }],
+        content: [{ type: "text", text: `g1 relay is not available: ${configProblems.join("; ")}` }],
       };
     }
     let body = text.trim();

@@ -1,4 +1,6 @@
+import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 
 export interface ChannelConfig {
   /** ws:// or wss:// URL of the relay's /v1/channel endpoint, or null if G1_RELAY_URL is unusable. */
@@ -17,6 +19,48 @@ export interface ChannelConfig {
   heartbeatMs: number;
   /** Outbound frames kept while the relay is unreachable. */
   maxQueue: number;
+  /** Whether this session opted the g1 channel in, and how that was decided. */
+  channelActive: boolean;
+  channelActiveReason: string;
+}
+
+/**
+ * Claude Code starts the plugin's MCP server in every session where the plugin
+ * is enabled, but delivers channel events only when the session opted it in with
+ * --dangerously-load-development-channels (or --channels). Nothing in the MCP
+ * handshake says which, and Claude Code drops undeliverable events silently, so
+ * the server checks its parent's command line. Without this, a plain `claude`
+ * session would show as controllable and ack instructions that never arrive.
+ *
+ * G1_CHANNEL=1 forces the channel on, G1_CHANNEL=0 off. If the parent's command
+ * line cannot be read, the channel stays on (the old behaviour).
+ */
+export function detectChannelActive(env: NodeJS.ProcessEnv, parentArgs: string | null): { active: boolean; reason: string } {
+  if (env.G1_CHANNEL === "1") return { active: true, reason: "G1_CHANNEL=1" };
+  if (env.G1_CHANNEL === "0") return { active: false, reason: "G1_CHANNEL=0" };
+  if (parentArgs === null) return { active: true, reason: "parent command line unreadable; assuming the channel is enabled" };
+  const flag = /(^|\s)--(dangerously-load-development-channels|channels)(=|\s|$)/.test(parentArgs);
+  const names = /(^|[\s=,])(plugin:g1@\S+|server:g1)(?=$|[\s,])/.test(parentArgs);
+  if (flag && names) return { active: true, reason: "session started with the g1 channel enabled" };
+  return {
+    active: false,
+    reason: "session was not started with --dangerously-load-development-channels plugin:g1@... (or --channels)",
+  };
+}
+
+/** Command line of the parent process (Claude Code), or null if it cannot be read. */
+export function readParentArgs(ppid: number = process.ppid): string | null {
+  try {
+    const raw = readFileSync(`/proc/${ppid}/cmdline`, "utf8");
+    if (raw) return raw.split("\0").join(" ").trim();
+  } catch {
+    // not Linux: fall through to ps (macOS)
+  }
+  try {
+    return execFileSync("ps", ["-o", "args=", "-p", String(ppid)], { encoding: "utf8", timeout: 2000 }).trim() || null;
+  } catch {
+    return null;
+  }
 }
 
 function intEnv(env: NodeJS.ProcessEnv, name: string, fallback: number): number {
@@ -43,7 +87,10 @@ export function toChannelUrl(relayUrl: string): string {
   return u.toString();
 }
 
-export function loadConfig(env: NodeJS.ProcessEnv = process.env): ChannelConfig {
+export function loadConfig(
+  env: NodeJS.ProcessEnv = process.env,
+  parentArgs: string | null = readParentArgs(),
+): ChannelConfig {
   const problems: string[] = [];
   let channelUrl: string | null = null;
   const relay = env.G1_RELAY_URL?.trim();
@@ -64,7 +111,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): ChannelConfig 
   const reconnectMinMs = Math.max(1, intEnv(env, "G1_RECONNECT_MIN_MS", 500));
   const reconnectMaxMs = Math.max(reconnectMinMs, intEnv(env, "G1_RECONNECT_MAX_MS", 30_000));
 
+  const { active, reason } = detectChannelActive(env, parentArgs);
   return {
+    channelActive: active,
+    channelActiveReason: reason,
     channelUrl,
     token,
     problems,

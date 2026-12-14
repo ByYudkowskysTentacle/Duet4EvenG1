@@ -12,7 +12,10 @@ async function main(): Promise<void> {
   registerSecret(config.token ?? undefined);
 
   let relay: RelayClient | null = null;
-  const { mcp, handleRelayFrame } = createChannelServer(() => relay, config.problems);
+  const problems = config.channelActive
+    ? config.problems
+    : [`the g1 channel is not enabled in this session (${config.channelActiveReason})`];
+  const { mcp, handleRelayFrame } = createChannelServer(() => relay, problems);
 
   let shuttingDown = false;
   const shutdown = (why: string) => {
@@ -34,6 +37,11 @@ async function main(): Promise<void> {
   process.on("SIGTERM", () => shutdown("SIGTERM"));
   process.on("SIGINT", () => shutdown("SIGINT"));
 
+  if (!config.channelActive) {
+    // Hooks still report this session; it just is not controllable from the glasses.
+    log.info(`not connecting to the relay: ${config.channelActiveReason}`);
+    return;
+  }
   if (config.problems.length > 0 || !config.channelUrl || !config.token) {
     log.error(`relay connection disabled: ${config.problems.join("; ")}`);
     return;
@@ -54,7 +62,7 @@ async function main(): Promise<void> {
     },
   });
   log.info(
-    `starting: channel ${config.channelId}, cwd ${config.cwd}` +
+    `starting (${config.channelActiveReason}): channel ${config.channelId}, cwd ${config.cwd}` +
       (config.sessionId ? `, session ${config.sessionId}` : ", no session id from Claude Code"),
   );
   relay.start();

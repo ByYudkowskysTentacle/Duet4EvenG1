@@ -1,0 +1,6 @@
+node_modules/
+# Generated per machine by `npm run configure` (contains your relay URL).
+hooks/hooks.json
+# The bundled channel server is shipped so the plugin runs without npm install;
+# the repository root ignores dist/, so re-include it here.
+!/dist/

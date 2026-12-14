@@ -9,7 +9,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { loadConfig, toChannelUrl } from "../src/config.ts";
+import { detectChannelActive, loadConfig, toChannelUrl } from "../src/config.ts";
 import { PLUGIN_ROOT, TOKEN } from "./helpers.ts";
 
 const REQUIRED_EVENTS = [
@@ -59,13 +59,30 @@ describe("channel config", () => {
   });
 
   it("reports missing settings instead of throwing", () => {
-    const c = loadConfig({});
+    const c = loadConfig({}, null);
     assert.equal(c.channelUrl, null);
     assert.equal(c.problems.length, 2);
-    const ok = loadConfig({ G1_RELAY_URL: "https://r.example", G1_COMPUTER_TOKEN: "t0ken" });
+    const ok = loadConfig({ G1_RELAY_URL: "https://r.example", G1_COMPUTER_TOKEN: "t0ken" }, null);
     assert.deepEqual(ok.problems, []);
     assert.equal(ok.sessionId, undefined);
     assert.equal(ok.reconnectMaxMs, 30_000);
+  });
+});
+
+describe("channel opt-in", () => {
+  it("is on only when the session was started with the g1 channel", () => {
+    const on = (args: string | null, env: Record<string, string> = {}) => detectChannelActive(env, args).active;
+    assert.equal(on("claude --dangerously-load-development-channels plugin:g1@g1-local"), true);
+    assert.equal(on("/usr/local/bin/claude --dangerously-load-development-channels=plugin:g1@g1-local --debug"), true);
+    assert.equal(on("claude --channels plugin:telegram@claude-plugins-official plugin:g1@g1-local"), true);
+    assert.equal(on("claude --dangerously-load-development-channels server:g1"), true);
+    assert.equal(on("claude"), false);
+    assert.equal(on("claude --plugin-dir ./g1"), false);
+    assert.equal(on("claude --dangerously-load-development-channels plugin:g10@x"), false);
+    assert.equal(on("claude --dangerously-load-development-channels server:webhook"), false);
+    assert.equal(on(null), true, "unknown parent: fail open");
+    assert.equal(on("claude", { G1_CHANNEL: "1" }), true);
+    assert.equal(on("claude --dangerously-load-development-channels plugin:g1@x", { G1_CHANNEL: "0" }), false);
   });
 });
 
@@ -266,9 +283,10 @@ function answerMessages(body: string, res: http.ServerResponse): void {
 /** One server playing both the relay's /v1/hooks and a model API (answering, or always failing with 400). */
 async function mockRelayAndApi(
   apiMode: "ok" | "fail" = "fail",
-): Promise<{ url: string; seen: Seen[]; apiCalls: () => number; close: () => Promise<void> }> {
+): Promise<{ url: string; seen: Seen[]; apiCalls: () => number; upgrades: () => number; close: () => Promise<void> }> {
   const seen: Seen[] = [];
   let api = 0;
+  let upgrades = 0;
   const server = http.createServer((req, res) => {
     let b = "";
     req.on("data", (d) => (b += d));
@@ -288,9 +306,19 @@ async function mockRelayAndApi(
       res.end();
     });
   });
+  server.on("upgrade", (_req, socket) => {
+    upgrades++; // a channel WebSocket attempt
+    socket.destroy();
+  });
   await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
   const url = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-  return { url, seen, apiCalls: () => api, close: () => new Promise((r) => server.close(() => r())) };
+  return {
+    url,
+    seen,
+    apiCalls: () => api,
+    upgrades: () => upgrades,
+    close: () => new Promise((r) => server.close(() => r())),
+  };
 }
 
 function runClaude(pluginDir: string, apiUrl: string): Promise<{ code: number | null; ms: number; out: string }> {
@@ -303,6 +331,7 @@ function runClaude(pluginDir: string, apiUrl: string): Promise<{ code: number | 
     TERM: "dumb",
     ANTHROPIC_API_KEY: "sk-ant-test-dummy",
     ANTHROPIC_BASE_URL: apiUrl,
+    G1_RELAY_URL: apiUrl,
     G1_COMPUTER_TOKEN: TOKEN,
     CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC: "1",
     DISABLE_TELEMETRY: "1",
@@ -374,6 +403,8 @@ describe("hooks in a real claude -p run (set G1_TEST_CLAUDE_CLI=1)", () => {
       assert.ok(stop, `no Stop event; got ${mock.seen.map((s) => s.body?.hook_event_name).join(",")}`);
       assert.equal(stop.body.last_assistant_message, MOCK_REPLY);
       assert.equal(stop.auth, `Bearer ${TOKEN}`);
+      // -p without the channel flag: the channel server must not attach to the relay.
+      assert.equal(mock.upgrades(), 0, "channel server connected in a session without the channel flag");
     } finally {
       rmSync(dir, { recursive: true, force: true });
       await mock.close();
