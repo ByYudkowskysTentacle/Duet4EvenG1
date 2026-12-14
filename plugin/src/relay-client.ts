@@ -1,6 +1,6 @@
 import WebSocket from "ws";
 import { log } from "./log.ts";
-import { PROTOCOL_VERSION, parseInbound } from "./protocol.ts";
+import { MAX_FRAME_BYTES, PROTOCOL_VERSION, parseInbound } from "./protocol.ts";
 import type { InboundFrame, OutboundFrame } from "./protocol.ts";
 
 export interface RelayClientOptions {
@@ -16,7 +16,18 @@ export interface RelayClientOptions {
   onFrame: (frame: InboundFrame) => void;
 }
 
-export type SendResult = "sent" | "queued";
+export type SendResult = "sent" | "queued" | "too_large";
+
+/** Close codes the relay uses on purpose (relay/README.md, "Behaviour notes"). */
+const CLOSE_CODES: Record<number, string> = {
+  4000: "bad or missing hello",
+  4001: "replaced by a newer connection with the same channel_id",
+  4002: "duplicate hello",
+  4003: "binary frame",
+  4008: "too many unbound channels",
+  4009: "session already has a channel (another Claude Code process is attached to it)",
+  1009: "frame too large",
+};
 
 /**
  * Outbound-only WebSocket client for the relay's /v1/channel endpoint.
@@ -70,8 +81,14 @@ export class RelayClient {
 
   /** Send now if connected, otherwise keep it for the next connection. */
   send(frame: OutboundFrame): SendResult {
+    const text = JSON.stringify(frame);
+    if (Buffer.byteLength(text) > MAX_FRAME_BYTES) {
+      // The relay would close the socket with 1009; drop this frame instead.
+      log.warn(`dropping ${frame.type} frame of ${Buffer.byteLength(text)} bytes (limit ${MAX_FRAME_BYTES})`);
+      return "too_large";
+    }
     if (this.connected && this.ws) {
-      this.ws.send(JSON.stringify(frame));
+      this.ws.send(text);
       return "sent";
     }
     this.queue.push(frame);
@@ -93,8 +110,7 @@ export class RelayClient {
     this.ws = ws;
 
     ws.on("open", () => {
-      log.info(`connected to relay ${this.opts.url}`);
-      this.lastFailure = "";
+      log.debug(`connected to relay ${this.opts.url}`);
       this.lastSeen = Date.now();
       const hello: OutboundFrame = {
         type: "hello",
@@ -123,8 +139,11 @@ export class RelayClient {
         return;
       }
       if (parsed.frame.type === "hello_ok") {
-        // The relay accepted us: the next outage starts again from the shortest delay.
+        // The relay accepted us: the next outage starts again from the shortest
+        // delay, and its first failure is logged again.
+        if (this.attempt > 0 || this.lastFailure) log.info(`connected to relay ${this.opts.url}`);
         this.attempt = 0;
+        this.lastFailure = "";
       }
       try {
         this.opts.onFrame(parsed.frame);
@@ -158,12 +177,18 @@ export class RelayClient {
       fail(`relay connection error: ${err.message}`);
     });
 
-    ws.on("close", (code) => {
+    ws.on("close", (code, reason) => {
       if (this.ws !== ws) return; // superseded or stopped
       this.stopHeartbeat();
       this.ws = null;
       if (this.stopped) return;
-      log.debug(`relay connection closed (code ${code})`);
+      const meaning = CLOSE_CODES[code];
+      if (meaning) {
+        // The relay closed us on purpose: report it (once per kind) and back off as usual.
+        this.noteFailure(`relay closed the channel: ${code} ${meaning}${reason.length ? ` (${reason.toString()})` : ""}`);
+      } else {
+        log.debug(`relay connection closed (code ${code})`);
+      }
       this.scheduleReconnect();
     });
   }

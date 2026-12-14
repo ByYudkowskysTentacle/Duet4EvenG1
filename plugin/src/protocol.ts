@@ -6,6 +6,15 @@ export const PROTOCOL_VERSION = 1;
 /** Claude Code issues five lowercase letters a-z without "l". */
 export const REQUEST_ID_RE = /^[a-km-z]{5}$/;
 
+/** The relay closes a channel socket (1009) on a frame above 256 KiB (relay/README.md). */
+export const MAX_FRAME_BYTES = 256 * 1024;
+
+/** Reply text cap: well under the frame limit; the glasses show far less anyway. */
+export const MAX_REPLY_CHARS = 4000;
+
+/** Permission request field cap; the relay truncates input_preview at 8000 characters. */
+export const MAX_PERMISSION_FIELD_CHARS = 8000;
+
 /** Instruction text cap from docs/PROTOCOL.md ("Rules"). */
 export const MAX_INSTRUCTION_CHARS = 4000;
 

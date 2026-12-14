@@ -2,7 +2,7 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import { log } from "./log.ts";
-import { MAX_INSTRUCTION_CHARS } from "./protocol.ts";
+import { MAX_INSTRUCTION_CHARS, MAX_PERMISSION_FIELD_CHARS, MAX_REPLY_CHARS } from "./protocol.ts";
 import type { InboundFrame, OutboundFrame } from "./protocol.ts";
 import type { SendResult } from "./relay-client.ts";
 
@@ -87,14 +87,16 @@ export function createChannelServer(getRelay: () => RelayLink | null, configProb
         content: [{ type: "text", text: `g1 relay is not configured: ${configProblems.join("; ")}` }],
       };
     }
-    const result = relay.send({ type: "reply", text: text.trim() });
+    let body = text.trim();
+    const truncated = body.length > MAX_REPLY_CHARS;
+    if (truncated) body = body.slice(0, MAX_REPLY_CHARS);
+    const result = relay.send({ type: "reply", text: body });
+    if (result === "too_large") {
+      return { isError: true, content: [{ type: "text", text: "reply too large to send; make it much shorter" }] };
+    }
+    const status = result === "sent" ? "sent to glasses" : "relay offline; reply queued and will be sent when it reconnects";
     return {
-      content: [
-        {
-          type: "text",
-          text: result === "sent" ? "sent to glasses" : "relay offline; reply queued and will be sent when it reconnects",
-        },
-      ],
+      content: [{ type: "text", text: truncated ? `${status} (cut to ${MAX_REPLY_CHARS} characters; keep replies short)` : status }],
     };
   });
 
@@ -109,8 +111,8 @@ export function createChannelServer(getRelay: () => RelayLink | null, configProb
       request: {
         request_id: params.request_id,
         tool_name: params.tool_name,
-        description: params.description,
-        input_preview: params.input_preview,
+        description: params.description.slice(0, MAX_PERMISSION_FIELD_CHARS),
+        input_preview: params.input_preview.slice(0, MAX_PERMISSION_FIELD_CHARS),
       },
     });
     log.info(`permission request ${params.request_id} (${params.tool_name}) ${result}`);
@@ -140,7 +142,14 @@ export function createChannelServer(getRelay: () => RelayLink | null, configProb
     const relay = getRelay();
     switch (frame.type) {
       case "hello_ok":
-        log.info(`relay accepted channel${frame.session_id ? ` for session ${frame.session_id}` : ""}`);
+        // Can arrive several times: without session_id while the relay holds the
+        // channel unbound (start-up, after SessionEnd or /clear), and again with
+        // session_id whenever it binds. Always a status update, never an error.
+        log.info(
+          frame.session_id
+            ? `relay bound channel to session ${frame.session_id}`
+            : "relay holds channel, not yet bound to a session",
+        );
         return;
       case "error":
         log.warn(`relay error: ${frame.message}`);
