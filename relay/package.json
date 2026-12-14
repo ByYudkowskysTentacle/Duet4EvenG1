@@ -1,0 +1,23 @@
+{
+  "name": "g1-relay",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Relay between Claude Code hooks/channel plugin and the Even G1 companion device",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "start": "node src/main.ts",
+    "test": "node --test --test-concurrency=1 \"test/*.test.ts\"",
+    "typecheck": "tsc --noEmit -p ."
+  },
+  "dependencies": {
+    "ws": "^8.23.2"
+  },
+  "devDependencies": {
+    "@types/node": "^22.18.0",
+    "@types/ws": "^8.18.2",
+    "typescript": "^6.0.2"
+  }
+}
