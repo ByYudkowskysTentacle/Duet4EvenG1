@@ -72,7 +72,7 @@ Native Swift, built on Even's `EvenDemoApp` protocol code (BSD-2-Clause).
 - Both arms connected, kept alive with the `bluetooth-central` background mode; relay messages arrive by APNs.
 - Text layout for the G1: 488 px wide, five lines per screen, paged by tap.
 - Touchbar for navigation and verdicts; long-press records up to 30 seconds, decoded from LC3 and transcribed on-device.
-- Personal distribution through TestFlight. Needs a Mac with Xcode and an Apple Developer account.
+- Personal build from Xcode. See "Open: Apple Developer account" for what the free tier does and does not allow.
 
 ## Phases
 
@@ -83,7 +83,7 @@ Native Swift, built on Even's `EvenDemoApp` protocol code (BSD-2-Clause).
 | **2. Display** | Swift BLE layer, alerts, status board. | Finishing a session at my desk produces an alert on the glasses with the phone locked. |
 | **3. Approvals** | Channel plugin with permission relay, touchbar verdicts. | A permission prompt is allowed and another denied from the glasses. |
 | **4. Voice** | Mic capture, transcription, channel delivery, `reply` tool. | A spoken instruction changes what a local session is doing, and its reply appears on the display. |
-| **5. Cloud** | Repo hooks, concierge routine. | A cloud session appears on the status board, and a spoken question about it is answered. |
+| **5. Cloud (optional)** | Repo hooks, concierge routine. | A cloud session appears on the status board, and a spoken question about it is answered. |
 | **6. Hardening** | Reconnection, battery, quiet hours, security review. | A week of daily use. |
 
 Phases 1 and the plugin half of 3 and 4 can be built and tested in this repository without a Mac. Everything touching the glasses needs one.
@@ -97,11 +97,24 @@ Phases 1 and the plugin half of 3 and 4 can be built and tested in this reposito
 - **BLE coexistence** with the official Even app, and iOS suspending the companion app in the background.
 - **Cloud control is indirect.** It works through a second session, so it is slow and uses quota.
 
-## Decisions needed
+## Decisions made (14 December 2026)
 
-1. **Where does most of your work run: local sessions or cloud sessions?** This decides whether Phase 5 moves earlier.
-2. **Mac with Xcode and an Apple Developer account** – required for everything on the glasses.
-3. **Should approvals from the glasses be in scope at all**, or should the first version be read-only plus voice?
+- **Local sessions first.** Phases 1 to 4 cover them completely. Phase 5 (cloud) is optional and comes last.
+- **Approvals from the glasses are in scope**, with voice replies as the fallback if permission relay proves unreliable. Both run through the same channel plugin, so the fallback costs nothing extra.
+- **A Mac with Xcode is available.**
+
+## Open: Apple Developer account
+
+| | Free Apple ID | Paid programme (US$99 a year) |
+|---|---|---|
+| Install on my own iPhone | Yes, but the build expires after 7 days and must be reinstalled from Xcode | Yes, builds last a year |
+| Bluetooth to the glasses, including in the background | Yes | Yes |
+| Push notifications (APNs) | **No** | Yes |
+| TestFlight | No | Yes |
+
+Push is what lets the relay wake the app when a session needs attention while the phone is locked. Without it, alerts arrive reliably only while the app is open, and the fallback is the Even app forwarding the Claude app's own notifications (read-only).
+
+Recommendation: start on the free tier for Phases 0 to 2 to prove the Bluetooth side, and buy the paid account before Phase 3, since approvals are only useful if the prompt reaches the glasses unprompted.
 
 ## Earlier plan: Duet
 
