@@ -133,3 +133,34 @@ REST equivalents, for a device woken by a push (device token):
 - Every alert is also sent to the push sender (an interface; a no-op unless APNs is configured).
 - Instruction text is capped at 4000 characters. Alert `body` is capped at 2000.
 - State is in memory. A relay restart loses it and rebuilds from later hooks.
+
+## Behaviour settled during implementation
+
+These refine the sections above and are what the relay, plugin, simulator and iOS client implement.
+
+Hooks
+
+- The hook URL is written into the plugin's hook file by `npm run configure`, because Claude Code interpolates environment variables into hook headers but not URLs. `SessionStart` is sent by a small command forwarder, because that event does not run HTTP hooks.
+- Only events in the table create sessions; unknown events are accepted and ignored.
+- Needs-input notification types are `idle_prompt`, `elicitation_dialog`, `elicitation_url_dialog` and `agent_needs_input`. `idle_prompt` raises no new alert if the session is already done, failed or waiting.
+- `StopFailure` does not overwrite `last_message`.
+- A `permission_prompt` notification for a session with no pending channel request raises a `permission` alert **without** `request_id`. Devices show it as "answer at the terminal" and offer neither allow nor deny. If an alert with a `request_id` follows, it replaces the first.
+
+Channel
+
+- `hello_ok` may be sent more than once: without `session_id` while the channel is held or freed, and again with `session_id` each time it is bound (for example after `/clear`).
+- Reconnecting with the same `channel_id` replaces the old connection and keeps its session. A different channel claiming a bound session is closed with code `4009`. Other close codes are listed in `relay/README.md`.
+- The plugin connects only in sessions started with the channel flag (it checks its parent's command line; `G1_CHANNEL=1|0` overrides), so plain sessions are never shown as controllable.
+- `ack` means the instruction was written to the session, and marks it `working`. Claude Code gives no confirmation that the model read it.
+- Channel events carry `meta { message_id, via: "g1_glasses" }`. The `reply` tool takes only `text`.
+- Limits: plugin frames 256 KiB, `input_preview` 8000 characters, `hello` within 10 seconds.
+
+Device
+
+- Any `snapshot` is a full replacement of the session list and can arrive at any time; it is how ended sessions are removed.
+- Extra error codes: `bad_request` and `delivery_failed`. Clients must tolerate unknown codes.
+- `result ok` for an instruction means it was forwarded to the computer.
+- A verdict whose `request_id` is not the current pending request gets `stale_request`.
+- Alert `created_at` values are strictly increasing, and `GET /v1/alerts?since=` returns alerts with `created_at` greater than `since`.
+- Limits: device frames and REST bodies 16 KiB; POST bodies must be `application/json`.
+- A push carries only the session name and alert kind unless `APNS_INCLUDE_BODY=1`; the device fetches alerts after a push.
