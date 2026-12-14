@@ -1,116 +1,123 @@
-# Duet4EvenG1: plan
+# Checking in on Claude Code sessions from Even G1 glasses: plan
 
-Goal: show Claude Duet activity on Even Realities G1 glasses paired to an iPhone, and send instructions back to Duet from the glasses.
+Goal: glance at the state of running Claude Code work on Even Realities G1 glasses (paired to an iPhone), be told when a session finishes or needs me, and answer or redirect it without taking the phone out.
 
-Researched 14 December 2026. Items marked **(verify)** come from third-party sources or are untested and are checked in Phase 0.
+Researched 14 December 2026. Items marked **(verify)** are untested assumptions that Phase 0 checks. The earlier Duet-focused plan is summarised at the end.
 
-## What the research found
+## Where the work runs, and what each place exposes
 
-| Question | Finding |
-|---|---|
-| Does Duet have an API, Shortcuts, Siri or App Intents? | No. Documented inputs are the Duet app (typing, voice, share sheet), claude.ai/duet, the Mac app, the Tasks tab and routines. |
-| Can Duet call our own tools? | Yes, probably. Duet uses the connectors on the Claude account, and third-party guides and projects (for example `claude-duet-bridge`) report that custom remote MCP connectors work **(verify)**. |
-| How does Duet reach the user? | iOS push notifications: morning brief, task done, decision needed. It also checks connected apps "every few hours". |
-| Mentra Store? | Poor fit. Mentra ended official G1 support (now Mentra Live and G2 only), its new miniapp SDK is beta, and a pending change hides phone notifications on iOS. |
-| Even Hub? | G2 only. No first-party SDK or store for the G1. |
-| Can we talk to the G1 directly? | Yes. Even's `EvenDemoApp` (BSD-2-Clause) documents the BLE protocol and includes a Swift `BluetoothManager`: text display, touchbar events, and microphone audio (LC3). |
-| Can an iOS app read Duet's notifications? | No. iOS does not let one app read another's notifications. Only the glasses themselves can receive them, through the Even app's notification forwarding. |
+| Where | Status out | Instructions in | Approvals |
+|---|---|---|---|
+| **Local Claude Code session** (terminal, desktop, IDE) | Hooks: `Stop`, `Notification`, `PermissionRequest` and others can POST JSON to a URL, including the session id, folder and Claude's last message | Channels: a local MCP server pushes a message into the running session, and Claude replies through a tool | Channels can relay permission prompts and return allow / deny |
+| **Cloud session** (claude.ai/code) | The same hooks, if they are in the repo's project settings and the environment's network policy allows the relay host | No channels. A routine can be started over HTTP with free text, which creates a *new* session | None from outside. Approve in the Claude app |
+| **Claude projects, Cowork, Duet** | No hooks or API. Push notifications from the Claude apps only | None | None |
 
-## Consequences for the design
+Two limits follow from this table:
 
-1. **Notifications need no code at all as a baseline.** The official Even app can forward Duet's iOS notifications to the G1. That gives short, truncated text with no way to respond.
-2. **Anything richer has to be initiated by Duet**, through a custom MCP connector that we host. Duet calls a tool such as `show_on_glasses`, and our relay delivers the text to the glasses.
-3. **There is no supported way to push a message into Duet.** MCP is one-directional: Duet calls us, never the reverse. So instructions from the glasses work in two modes:
-   - **Answering:** Duet asks a question through the connector and waits for the result. Fast, because Duet is already in the tool call.
-   - **Initiating:** a spoken instruction is queued in an inbox that Duet reads the next time it calls the connector – at a check-in, or on a routine we ask it to run. Latency is minutes to hours, not seconds.
+- **Local sessions are the only place with real two-way control.** Channels are a research preview, custom channels need the `--dangerously-load-development-channels` flag, and that flag works only in interactive sessions, not headless ones.
+- **Claude projects outside Claude Code can only be mirrored**, by letting the official Even app forward the Claude app's notifications to the glasses.
 
-   Driving claude.ai/duet with browser automation would give real-time input, but it is fragile and may breach Anthropic's terms, so it is out of scope.
+## What it looks like on the glasses
+
+1. **Alerts.** "api-server: finished – migrated 14 tests, 2 failing" or "api-server: wants to run `npm publish`". Arrive on their own.
+2. **Status board.** A touchbar gesture shows one line per session: name, state (working / waiting on you / done / failed), time since last activity. Tap to page, select one to read Claude's last message.
+3. **Approve or deny.** On a permission alert, right tap allows and left tap denies, after the command itself has been shown. Local sessions only.
+4. **Speak to a session.** Long-press, speak, confirm the transcript, and it is delivered to the selected local session. Claude's reply comes back to the display.
+5. **Ask across everything.** "What's still running?" is answered from the relay's own records, with no model call. Anything needing reasoning about cloud sessions starts the concierge routine below.
 
 ## Architecture
 
 ```
-Claude Duet (Anthropic cloud)
-      │  MCP over HTTPS (OAuth)
-      ▼
-Relay server ── remote MCP connector + message queue
-      │  APNs push / WebSocket
-      ▼
-iPhone companion app (Swift, CoreBluetooth, background BLE)
-      │  BLE, left and right arm
-      ▼
-Even G1: display, touchbar, microphone
+Local Claude Code sessions            Cloud sessions
+  hooks ──HTTP──┐                       hooks ──HTTP──┐
+  g1 channel ◄──WebSocket──┐                          │
+                           ▼                          ▼
+                        Relay (small hosted service) ◄── fires concierge routine
+                           │  APNs push / WebSocket
+                           ▼
+                 iPhone companion app (Swift, CoreBluetooth)
+                           │  BLE, left and right arm
+                           ▼
+                 Even G1: display, touchbar, microphone
 ```
 
-### 1. Relay server (remote MCP connector)
+### 1. Relay
 
-Small TypeScript service on Cloudflare Workers (or similar), public HTTPS on port 443, OAuth for the Claude connector, single-user.
+A small TypeScript service (Cloudflare Workers proposed), single user, token-authenticated.
 
-| Tool | Purpose |
-|---|---|
-| `show_on_glasses(text, priority)` | Display a message. Returns delivered / glasses offline. |
-| `ask_on_glasses(question, options)` | Show a question, return a ticket id. |
-| `get_answer(ticket)` | Return the user's answer, or "pending". Two-step so that no tool call has to block for long. |
-| `get_glasses_inbox()` | Return and clear queued voice instructions. |
+- Receives hook events and keeps a session table: id, folder or repo, state, last message, pending permission request.
+- Holds an outbound WebSocket from each local channel plugin, so the computer never opens an inbound port.
+- Pushes to the phone through APNs, and takes answers and transcripts back.
+- Stores the last message per session and nothing older.
 
-The relay holds messages only until delivery and keeps no history beyond a short retry window.
+### 2. Claude Code plugin (`g1`)
 
-### 2. iPhone companion app
+One plugin, installed at user scope, with two parts:
 
-Native Swift, built on the `EvenDemoApp` protocol code.
+- **Hooks** (`type: "http"`): `SessionStart`, `Stop`, `StopFailure`, `Notification` (`permission_prompt`, `idle_prompt`), `SessionEnd`. These are deterministic – they fire whether or not Claude decides to report.
+- **Channel server** (Bun, stdio): connects out to the relay, delivers spoken instructions as channel events, exposes a `reply` tool, and declares the permission-relay capability.
 
-- Connects to both arms and stays alive with the `bluetooth-central` background mode.
-- Receives relay messages by APNs push (WebSocket while in the foreground).
-- Renders text with the G1's limits: 488 px width, five lines per screen, paged by touchbar tap.
-- Input: tap to answer option questions; long-press the left touchbar to record up to 30 seconds, decode LC3, transcribe on-device with Apple's speech framework, show the transcript for confirmation, then send it to the relay.
-- Distribution: personal build through TestFlight. No store is involved.
+Sessions I want to control are started with `claude --dangerously-load-development-channels plugin:g1@…`. Sessions started without the flag still report status through hooks.
 
-### 3. Duet configuration
+### 3. Cloud sessions
 
-- Add the relay as a custom connector on the Claude account.
-- Standing instruction to Duet: mirror anything that needs attention to `show_on_glasses`, put quick decisions through `ask_on_glasses`, and read `get_glasses_inbox` at every check-in.
-- A routine that reads the inbox on the shortest schedule Duet allows.
+- The same HTTP hooks, committed in each repo's `.claude/settings.json`, with the relay host added to the environment's allowed hosts and the token supplied as an environment variable.
+- A **concierge routine** with an API trigger. The relay calls `POST /v1/claude_code/routines/{id}/fire` with the transcribed request. The routine's session inspects and messages my other cloud sessions **(verify that routine sessions have the session-management tools)** and posts its answer back to the relay.
+- Costs to accept: each request starts a new session, takes tens of seconds at best, draws on subscription usage, and is capped at 30 fires an hour.
 
-Duet's own approval cards for sensitive actions (sending email, payments) stay in the Duet app. The glasses path is for information and low-risk decisions only, and should not become a way around those checks.
+### 4. iPhone companion app
+
+Native Swift, built on Even's `EvenDemoApp` protocol code (BSD-2-Clause).
+
+- Both arms connected, kept alive with the `bluetooth-central` background mode; relay messages arrive by APNs.
+- Text layout for the G1: 488 px wide, five lines per screen, paged by tap.
+- Touchbar for navigation and verdicts; long-press records up to 30 seconds, decoded from LC3 and transcribed on-device.
+- Personal distribution through TestFlight. Needs a Mac with Xcode and an Apple Developer account.
 
 ## Phases
 
 | Phase | Work | Exit test |
 |---|---|---|
-| 0. Validate (about a day, no code beyond a stub) | Turn on Duet in the Even app's notification list. Deploy a stub MCP server and confirm Duet lists and calls it. Measure how often Duet reads an inbox tool. Check whether the Even app and a second app can share the BLE connection. | We know which of the assumptions above hold. |
-| 1. Relay | MCP server, OAuth, queue, APNs sender, tests. | Duet's `show_on_glasses` call arrives as a push on the phone. |
-| 2. Display | Swift BLE layer, pairing, text paging, background delivery. | Duet message appears on the G1 with the phone locked. |
-| 3. Answers | `ask_on_glasses` / `get_answer`, touchbar selection. | A Duet question is answered from the glasses without touching the phone. |
-| 4. Voice | Mic capture, LC3 decode, transcription, confirm, inbox. | A spoken instruction reaches Duet at its next inbox read. |
-| 5. Polish | Quiet hours, reconnection, battery, privacy review. | A week of daily use. |
+| **0. No-code baseline and checks** (about a day) | Turn on Remote Control push ("Push when actions required", "Push when Claude decides") and enable the Claude app in the Even app's notification list. Try the official Telegram or iMessage channel with notification forwarding as a second route. Confirm a custom channel loads with the development flag on my plan, and that an HTTP hook fires from a cloud session. Check whether the Even app and a second app can share the glasses' BLE connection. | Claude's own notifications show on the G1, and the assumptions above are settled. |
+| **1. Relay and hooks** | Relay service, session table, hook configuration, tests. | `curl` to the relay lists my live sessions with correct states. |
+| **2. Display** | Swift BLE layer, alerts, status board. | Finishing a session at my desk produces an alert on the glasses with the phone locked. |
+| **3. Approvals** | Channel plugin with permission relay, touchbar verdicts. | A permission prompt is allowed and another denied from the glasses. |
+| **4. Voice** | Mic capture, transcription, channel delivery, `reply` tool. | A spoken instruction changes what a local session is doing, and its reply appears on the display. |
+| **5. Cloud** | Repo hooks, concierge routine. | A cloud session appears on the status board, and a spoken question about it is answered. |
+| **6. Hardening** | Reconnection, battery, quiet hours, security review. | A week of daily use. |
 
-Phase 0 decides scope. If custom connectors do not work in Duet, the project shrinks to the zero-code notification baseline until Anthropic ships an integration surface.
+Phases 1 and the plugin half of 3 and 4 can be built and tested in this repository without a Mac. Everything touching the glasses needs one.
 
 ## Risks
 
-- **Custom connector support in Duet is unconfirmed by Anthropic.** Everything beyond the baseline depends on it.
-- **Duet decides when to call tools.** Mirroring relies on it following a standing instruction, so some messages will be missed. The Even app's notification forwarding stays on as a backstop.
-- **Inbox latency.** Initiated instructions are slow by design. Worth asking Anthropic for a supported inbound channel.
+- **Approving commands on a five-line display.** A long command cannot be read in full at a glance, and an approval is real authority over my machine. Default: deny is always available; allow is offered only after the whole command has been paged through, and never for a configurable list of tools.
+- **Voice transcription errors become instructions.** Every transcript is shown and confirmed before it is sent.
+- **Channels are a research preview.** The flag, protocol and allowlist may change, and the development flag exists for testing, not as a supported way to run a personal channel long term.
+- **The relay sees commands, file paths and Claude's messages.** It is self-hosted, authenticated, keeps only the latest message per session, and has a single user.
 - **BLE coexistence** with the official Even app, and iOS suspending the companion app in the background.
-- **G1 firmware is no longer a moving target for developers**, which helps stability, but protocol gaps have to be filled from community code (MentraOS's archived G1 driver, `even_glasses`).
-- **A relay that can put words in front of you and queue instructions for an agent is a sensitive service.** It needs real authentication and should carry as little content as possible.
+- **Cloud control is indirect.** It works through a second session, so it is slow and uses quota.
 
 ## Decisions needed
 
-1. **Mac with Xcode and an Apple Developer account** – required for the iOS app. The relay and protocol logic can be built and tested without one.
-2. **Relay hosting** – Cloudflare Workers is the proposed default.
-3. **Is hours-level latency for initiated voice instructions acceptable**, or is the "answering" mode enough for a first version?
+1. **Where does most of your work run: local sessions or cloud sessions?** This decides whether Phase 5 moves earlier.
+2. **Mac with Xcode and an Apple Developer account** – required for everything on the glasses.
+3. **Should approvals from the glasses be in scope at all**, or should the first version be read-only plus voice?
+
+## Earlier plan: Duet
+
+The first version of this plan targeted Claude Duet. Findings that still stand: Duet has no API, Shortcuts or Siri support; its notifications can be mirrored by the Even app; a custom MCP connector could let Duet push text to the glasses and collect answers, but nothing can push a message into Duet in real time. The relay and companion app here would serve that connector unchanged, so Duet can be added later as another source.
+
+Stores: Mentra has ended G1 support and Even Hub is G2 only, so the companion app is a normal iOS app.
 
 ## Sources
 
-- https://apps.apple.com/us/app/claude-duet-by-anthropic/id6803276000
-- https://claude.com/resources/articles/claude-duet
-- https://claude.com/changelog/claude-duet-out-of-research-preview
-- https://support.claude.com/en/articles/17631495-get-started-with-claude-duet
-- https://support.claude.com/en/articles/11175166-get-started-with-custom-connectors-using-remote-mcp
-- https://github.com/calebgrimes/claude-duet-bridge
+- https://code.claude.com/docs/en/hooks
+- https://code.claude.com/docs/en/channels
+- https://code.claude.com/docs/en/channels-reference
+- https://code.claude.com/docs/en/remote-control
+- https://code.claude.com/docs/en/routines
+- https://platform.claude.com/docs/en/api/claude-code/routines-fire
 - https://github.com/even-realities/EvenDemoApp
 - https://support.evenrealities.com/hc/en-us/articles/17123717544847-Only-Some-App-Notifications-Are-Received
 - https://mentraglass.com/os
-- https://docs.mentraglass.com/app-devs/core-concepts/phone
-- https://github.com/Mentra-Community/MentraOS/pull/4110
-- https://hub.evenrealities.com/
+- https://support.claude.com/en/articles/17631495-get-started-with-claude-duet
