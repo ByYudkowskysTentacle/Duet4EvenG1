@@ -1,0 +1,12 @@
+{
+  "name": "g1-local",
+  "owner": { "name": "Duet4EvenG1" },
+  "description": "Local marketplace for the g1 plugin, added from a checkout so the plugin loads in place",
+  "plugins": [
+    {
+      "name": "g1",
+      "source": "./",
+      "description": "G1 glasses bridge: status hooks and a channel for Even G1 glasses"
+    }
+  ]
+}

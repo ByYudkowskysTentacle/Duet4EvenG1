@@ -1,0 +1,9 @@
+{
+  "name": "g1",
+  "displayName": "G1 glasses bridge",
+  "version": "0.1.0",
+  "description": "Reports local Claude Code session state to a G1 relay through HTTP hooks, and lets Even G1 glasses send instructions, receive replies and answer permission prompts through a channel.",
+  "author": { "name": "Duet4EvenG1" },
+  "license": "MIT",
+  "keywords": ["channel", "hooks", "even-g1", "glasses"]
+}

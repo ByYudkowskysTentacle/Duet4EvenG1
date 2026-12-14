@@ -1,0 +1,30 @@
+{
+  "name": "g1-claude-code-plugin",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Claude Code plugin g1: HTTP hooks and a channel server that bridge local sessions to the G1 relay",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "build": "esbuild src/channel.ts --bundle --platform=node --target=node22 --format=cjs --outfile=dist/channel.cjs --legal-comments=none --log-level=warning --external:bufferutil --external:utf-8-validate",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
+    "configure": "node scripts/configure-hooks.mjs",
+    "test": "node --test --test-concurrency=1 test/*.test.ts",
+    "test:bun": "G1_TEST_RUNTIME=bun node --test --test-concurrency=1 test/channel.test.ts",
+    "validate": "node scripts/configure-hooks.mjs --check && claude plugin validate ."
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "1.32.2",
+    "ws": "8.23.2",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.8",
+    "@types/ws": "8.18.2",
+    "esbuild": "0.28.2",
+    "typescript": "7.0.2"
+  }
+}

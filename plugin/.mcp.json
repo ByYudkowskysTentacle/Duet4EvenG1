@@ -1,0 +1,12 @@
+{
+  "mcpServers": {
+    "g1": {
+      "command": "node",
+      "args": ["${CLAUDE_PLUGIN_ROOT}/dist/channel.cjs"],
+      "env": {
+        "G1_RELAY_URL": "${G1_RELAY_URL:-}",
+        "G1_COMPUTER_TOKEN": "${G1_COMPUTER_TOKEN:-}"
+      }
+    }
+  }
+}
