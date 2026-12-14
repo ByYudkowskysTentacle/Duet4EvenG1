@@ -164,3 +164,26 @@ Device
 - Alert `created_at` values are strictly increasing, and `GET /v1/alerts?since=` returns alerts with `created_at` greater than `since`.
 - Limits: device frames and REST bodies 16 KiB; POST bodies must be `application/json`.
 - A push carries only the session name and alert kind unless `APNS_INCLUDE_BODY=1`; the device fetches alerts after a push.
+
+## Interrupts, denials and re-binding
+
+Additional hook events:
+
+| Event | Effect |
+|---|---|
+| `Interrupt` | `idle`, clears any pending permission, no alert. Does not change an `ended` session. Needs Claude Code 2.1.335 or later. |
+| `PermissionDenied` | Same as `PostToolUse` and `PostToolUseFailure`: `working`, and clears the pending permission if it is for the same `tool_name`. Fires only for auto-mode denials. |
+
+A pending permission is cleared by `UserPromptSubmit`, `Interrupt`, `Stop`, `StopFailure`, `SessionStart` and `SessionEnd`; by `PostToolUse`, `PostToolUseFailure` and `PermissionDenied` for the same tool; by a newer request; and by a forwarded verdict.
+
+Binding a channel on `hello`, in order:
+
+1. `session_id` names a live session: bind to it. If it already has a channel, close the new one with `4009`. A live channel is never taken.
+2. `session_id` is missing, ended or unknown: take the session of a replaced connection with the same `channel_id` if it is live and unbound; otherwise the most recently updated live session with the same `cwd` and no channel.
+3. Nothing qualifies: send `hello_ok` without `session_id` and hold the channel.
+4. When a live session without a channel receives a hook: a channel whose `hello` named this exact session moves here if it is held or was bound by fallback; otherwise the oldest held channel with a matching `cwd` binds.
+5. `SessionEnd` frees the session's channel, which is then held for rule 4.
+
+This exists because the channel process keeps the session id it was started with, so after `/clear` a reconnect names a dead session.
+
+Known limitation: with two sessions in the same folder, a channel that connects before its own session's first hook can be bound by fallback to the other session until that hook arrives. An instruction sent in that window would reach the wrong session.

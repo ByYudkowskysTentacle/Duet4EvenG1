@@ -150,6 +150,38 @@ describe("WebSocket end to end: fake plugin + fake device", () => {
     d.close();
   });
 
+  it("after /clear, a reconnect that sends the old session id binds to the new session; Interrupt goes idle", async () => {
+    const cwd = "/home/me/cleared";
+    const post = (event: string, sid: string, extra: Record<string, unknown> = {}) =>
+      postJson(`${ctx.base}/v1/hooks`, COMPUTER, hook(event, sid, cwd, extra));
+    await post("SessionStart", "clr-old");
+    const p1 = await open("/v1/channel", COMPUTER);
+    p1.send({ type: "hello", protocol: 1, channel_id: "clr-proc", cwd, session_id: "clr-old" });
+    assert.equal((await p1.ofType("hello_ok")).session_id, "clr-old");
+
+    await post("SessionEnd", "clr-old", { reason: "clear" });
+    assert.deepEqual(await p1.ofType("hello_ok"), { type: "hello_ok" });
+    await post("SessionStart", "clr-new", { source: "clear" });
+    assert.equal((await p1.ofType("hello_ok")).session_id, "clr-new");
+
+    // The plugin drops and reconnects, still carrying its spawn-time id.
+    p1.ws.terminate();
+    await p1.closed;
+    for (let i = 0; i < 50 && ctx.relay.core.getSession("clr-new")?.controllable; i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    const p2 = await open("/v1/channel", COMPUTER);
+    p2.send({ type: "hello", protocol: 1, channel_id: "clr-proc", cwd, session_id: "clr-old" });
+    assert.deepEqual(await p2.ofType("hello_ok"), { type: "hello_ok", session_id: "clr-new" });
+
+    await post("UserPromptSubmit", "clr-new");
+    const r = await post("Interrupt", "clr-new", { source: "user", reason: "stop", via: "terminal" });
+    assert.equal(r.status, 200);
+    assert.equal(r.text, "");
+    assert.equal(ctx.relay.core.getSession("clr-new")?.state, "idle");
+    p2.close();
+  });
+
   it("second channel for an already-bound session is refused", async () => {
     await postHook("SessionStart", "e2e-dup");
     const p1 = await open("/v1/channel", COMPUTER);

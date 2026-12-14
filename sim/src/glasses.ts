@@ -59,8 +59,16 @@ export class Glasses {
       if (i >= 0) this.sessions[i] = msg.session;
       else this.sessions.push(msg.session);
     } else if (msg.type === "alert") {
-      if (this.view.kind === "alert") this.queue.push(msg.alert);
-      else this.#showAlert(msg.alert);
+      const a = msg.alert;
+      // A permission alert with a request_id replaces an earlier one without
+      // it for the same session (PROTOCOL.md, "Behaviour settled").
+      const replaces = (old: Alert) =>
+        a.kind === "permission" && a.request_id !== undefined &&
+        old.kind === "permission" && old.request_id === undefined && old.session_id === a.session_id;
+      this.queue = this.queue.filter((q) => !replaces(q));
+      if (this.view.kind === "alert" && replaces(this.view.alert)) this.#showAlert(a);
+      else if (this.view.kind === "alert") this.queue.push(a);
+      else this.#showAlert(a);
       return;
     } else {
       return;

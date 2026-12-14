@@ -47,7 +47,7 @@ The relay refuses to start if either token is missing, shorter than 16 character
 | `POST /v1/device/verdict` | device | `{ session_id, request_id, behavior }` → `{ ok, error? }` |
 | `POST /v1/device/push-token` | device | `{ token, environment }` → `204` |
 
-Hook configuration for Claude Code (user `settings.json` or the plugin's hooks), one entry per event – `SessionStart`, `UserPromptSubmit`, `Notification`, `PostToolUse`, `PostToolUseFailure`, `Stop`, `StopFailure`, `SessionEnd`:
+Hook configuration for Claude Code (user `settings.json` or the plugin's hooks), one entry per event – `SessionStart`, `UserPromptSubmit`, `Notification`, `PostToolUse`, `PostToolUseFailure`, `PermissionDenied`, `Interrupt`, `Stop`, `StopFailure`, `SessionEnd`:
 
 ```json
 {
@@ -70,10 +70,11 @@ curl -s localhost:8787/v1/sessions -H "authorization: Bearer $G1_DEVICE_TOKEN"
 
 ## Behaviour notes (beyond PROTOCOL.md)
 
-- **Binding.** A channel that reconnects with the same `channel_id` replaces the old connection and keeps its session. A second channel with a different `channel_id` asking for an already-bound session is closed with code `4009`. On `SessionEnd` the channel is released and held again, so after `/clear` it binds to the new session in the same folder; the plugin gets `{type:"hello_ok"}` without `session_id` when it is released, and `{type:"hello_ok", session_id}` whenever it is (re)bound.
+- **Binding.** A channel that reconnects with the same `channel_id` replaces the old connection and keeps its session. A `session_id` in `hello` naming a live session binds to it exactly; if that session already has a channel, the new one is closed with code `4009`. A `session_id` naming an ended or unknown session (the plugin keeps its spawn-time id after `/clear`) falls back to the replaced connection's session, then to the cwd rule; if nothing qualifies the channel is held and binds to the next session in that cwd that gets a hook. An unknown id is remembered: when that session's first hook arrives, the channel moves to it from a fallback binding. Fallback never takes a session that has a channel. On `SessionEnd` the channel is released and held again. The plugin gets `{type:"hello_ok"}` without `session_id` when it is released, and `{type:"hello_ok", session_id}` whenever it is (re)bound or moved.
+- **Interrupt** (Esc, a denial, a rewind; `Stop` does not fire) sets the session to `idle` and clears the pending request, with no alert. **PermissionDenied** (auto-mode classifier denial) behaves like `PostToolUse`: back to `working`, clearing a pending request for the same tool.
 - **Close codes:** `4000` bad or missing hello (10 s timeout), `4001` replaced by a newer connection, `4002` duplicate hello, `4003` binary frame, `4008` too many unbound channels, `4009` session already has a channel, `1009` frame too large (256 KiB channel, 16 KiB device).
 - **Verdicts** are forwarded only when `request_id` equals the session's current pending request. A mismatched id, or one already resolved, gets `stale_request`; no pending request gets `no_pending_request`.
-- **Pending requests are cleared** by a forwarded verdict, a newer request, or the hooks `UserPromptSubmit`, `PostToolUse`/`PostToolUseFailure` for the same tool, `Stop`, `StopFailure`, `SessionStart`, `SessionEnd`.
+- **Pending requests are cleared** by a forwarded verdict, a newer request, or the hooks `UserPromptSubmit`, `PostToolUse`/`PostToolUseFailure`/`PermissionDenied` for the same tool, `Interrupt`, `Stop`, `StopFailure`, `SessionStart`, `SessionEnd`.
 - **Extra error codes** in `result` / REST: `bad_request` (malformed input) and `delivery_failed` (the channel socket closed while sending).
 - Ended sessions are dropped 10 minutes after they end; a fresh `snapshot` is sent to devices when that happens. At most 200 sessions are kept.
 - Alert `created_at` values are strictly increasing, so `?since=<last created_at>` never skips an alert.

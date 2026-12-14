@@ -37,6 +37,51 @@ describe("hook state machine", () => {
     assert.equal(state(), "ended");
   });
 
+  it("Interrupt leaves the session idle, clears the pending request, and raises no alert", () => {
+    const { core } = makeCore();
+    const link = new FakeLink();
+    core.applyHook(hook("SessionStart", "s1", CWD));
+    core.channelHello(link, { channel_id: "c1", cwd: CWD });
+    core.applyHook(hook("UserPromptSubmit", "s1", CWD));
+    core.channelPermissionRequest(link, PERM);
+    const alertsBefore = core.alertsSince(0).length;
+    core.applyHook(hook("Interrupt", "s1", CWD, { source: "user", reason: "permission_denied", via: "terminal" }));
+    const s = core.getSession("s1")!;
+    assert.equal(s.state, "idle");
+    assert.equal(s.pending_permission, undefined);
+    assert.equal(core.alertsSince(0).length, alertsBefore);
+    assert.deepEqual(core.verdict("s1", "abcde", "allow"), { ok: false, error: "stale_request" });
+
+    core.applyHook(hook("UserPromptSubmit", "s1", CWD));
+    core.applyHook(hook("Interrupt", "s1", CWD, { source: "user", reason: "stop" }));
+    assert.equal(core.getSession("s1")?.state, "idle");
+  });
+
+  it("Interrupt does not revive an ended session", () => {
+    const { core } = makeCore();
+    core.applyHook(hook("SessionEnd", "s1", CWD));
+    core.applyHook(hook("Interrupt", "s1", CWD, { source: "system", reason: "other" }));
+    assert.equal(core.getSession("s1")?.state, "ended");
+  });
+
+  it("PermissionDenied clears a matching pending request and returns to working", () => {
+    const { core } = makeCore();
+    const link = new FakeLink();
+    core.applyHook(hook("SessionStart", "s1", CWD));
+    core.channelHello(link, { channel_id: "c1", cwd: CWD });
+    core.channelPermissionRequest(link, PERM);
+    core.applyHook(hook("PermissionDenied", "s1", CWD, { tool_name: "Read", tool_input: {}, tool_use_id: "t1", reason: "[x]" }));
+    assert.equal(core.getSession("s1")?.pending_permission?.request_id, "abcde", "other tool: kept");
+    assert.equal(core.getSession("s1")?.state, "waiting_permission");
+    core.applyHook(hook("PermissionDenied", "s1", CWD, { tool_name: "Bash", tool_input: {}, tool_use_id: "t2", reason: "[Irreversible Local Destruction]" }));
+    assert.equal(core.getSession("s1")?.pending_permission, undefined);
+    assert.equal(core.getSession("s1")?.state, "working");
+    // Without any pending request it just means Claude carries on.
+    core.applyHook(hook("Stop", "s1", CWD));
+    core.applyHook(hook("PermissionDenied", "s1", CWD, { tool_name: "Bash", reason: "Classifier unavailable" }));
+    assert.equal(core.getSession("s1")?.state, "working");
+  });
+
   it("creates a session from any known event for an unknown id", () => {
     const { core } = makeCore();
     core.applyHook(hook("Stop", "new", "/a/b/", { last_assistant_message: "x" }));

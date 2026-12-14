@@ -125,6 +125,23 @@ describe("glasses screen model", () => {
     assert.equal(g.key("a")?.type, "verdict");
   });
 
+  it("a permission alert with request_id replaces one without it for the same session", () => {
+    const g = new Glasses(40);
+    const bare = permAlert("Needs permission");
+    delete bare.request_id;
+    g.update({ type: "alert", alert: bare });
+    g.update({ type: "alert", alert: { ...permAlert("Bash: ls"), id: "a2" } });
+    assert.equal((g.view as any).alert.id, "a2");
+    assert.equal(g.queue.length, 0);
+    assert.equal(g.key("d")?.type, "verdict");
+    // Queued bare alerts are replaced too.
+    const g2 = new Glasses(40);
+    g2.update({ type: "alert", alert: { ...permAlert("x"), kind: "finished", id: "f" } });
+    g2.update({ type: "alert", alert: { ...bare, id: "b" } });
+    g2.update({ type: "alert", alert: { ...permAlert("Bash: ls"), id: "a3" } });
+    assert.deepEqual(g2.queue.map((q) => q.id), ["a3"]);
+  });
+
   it("back() after a verdict returns to the board", () => {
     const g = new Glasses(40);
     g.update({ type: "alert", alert: permAlert("Bash: ls") });
