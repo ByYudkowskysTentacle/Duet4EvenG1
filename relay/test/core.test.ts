@@ -200,10 +200,110 @@ describe("channel binding", () => {
     const { core } = makeCore();
     const link = new FakeLink();
     assert.deepEqual(core.channelHello(link, { channel_id: "c1", cwd: CWD, session_id: "future" }), { ok: true });
-    core.applyHook(hook("SessionStart", "s-same-cwd", CWD));
-    assert.equal(core.getSession("s-same-cwd")?.controllable, false, "explicit session_id is not overridden by cwd");
     core.applyHook(hook("SessionStart", "future", "/somewhere/else"));
     assert.equal(core.getSession("future")?.controllable, true);
+    assert.deepEqual(link.last(), { type: "hello_ok", session_id: "future" });
+  });
+
+  it("a held channel with an unknown session_id binds by cwd fallback, then moves when the named session appears", () => {
+    const { core } = makeCore();
+    const link = new FakeLink();
+    core.channelHello(link, { channel_id: "c1", cwd: CWD, session_id: "future" });
+    core.applyHook(hook("SessionStart", "same-cwd", CWD));
+    assert.equal(core.getSession("same-cwd")?.controllable, true, "fallback binding");
+    assert.deepEqual(link.last(), { type: "hello_ok", session_id: "same-cwd" });
+    core.applyHook(hook("SessionStart", "future", CWD));
+    assert.equal(core.getSession("future")?.controllable, true, "explicit id wins");
+    assert.equal(core.getSession("same-cwd")?.controllable, false);
+    assert.deepEqual(link.last(), { type: "hello_ok", session_id: "future" });
+    // Hooks for the old one no longer steal it back.
+    core.applyHook(hook("UserPromptSubmit", "same-cwd", CWD));
+    assert.equal(core.getSession("future")?.controllable, true);
+  });
+
+  it("a channel bound exactly is not moved by later hooks", () => {
+    const { core } = makeCore();
+    core.applyHook(hook("SessionStart", "s1", CWD));
+    const link = new FakeLink();
+    core.channelHello(link, { channel_id: "c1", cwd: CWD, session_id: "s1" });
+    core.applyHook(hook("SessionStart", "s2", CWD));
+    assert.equal(core.getSession("s1")?.controllable, true);
+    assert.equal(core.getSession("s2")?.controllable, false);
+  });
+
+  describe("stale session_id in hello (channel keeps its spawn-time id after /clear)", () => {
+    it("ended named session: binds at once to a live unbound session in the same cwd", () => {
+      const c = clock();
+      const { core } = makeCore(c.now);
+      core.applyHook(hook("SessionStart", "old", CWD));
+      core.applyHook(hook("SessionEnd", "old", CWD, { reason: "clear" }));
+      c.advance(1);
+      core.applyHook(hook("SessionStart", "new", CWD, { source: "clear" }));
+      const out = core.channelHello(new FakeLink(), { channel_id: "c1", cwd: CWD, session_id: "old" });
+      assert.deepEqual(out, { ok: true, sessionId: "new" });
+      assert.equal(core.getSession("new")?.controllable, true);
+    });
+
+    it("dropped (unknown) named session: binds at once by cwd", () => {
+      const { core } = makeCore();
+      core.applyHook(hook("SessionStart", "new", CWD));
+      const out = core.channelHello(new FakeLink(), { channel_id: "c1", cwd: CWD, session_id: "gone-long-ago" });
+      assert.deepEqual(out, { ok: true, sessionId: "new" });
+    });
+
+    it("ended named session and no live candidate: held, then binds when a session appears in that cwd", () => {
+      const { core } = makeCore();
+      core.applyHook(hook("SessionStart", "old", CWD));
+      core.applyHook(hook("SessionEnd", "old", CWD));
+      const link = new FakeLink();
+      assert.deepEqual(core.channelHello(link, { channel_id: "c1", cwd: CWD, session_id: "old" }), { ok: true });
+      core.applyHook(hook("SessionStart", "elsewhere", "/x/other"));
+      assert.equal(core.getSession("elsewhere")?.controllable, false);
+      core.applyHook(hook("SessionStart", "new", CWD));
+      assert.equal(core.getSession("new")?.controllable, true);
+      assert.deepEqual(link.last(), { type: "hello_ok", session_id: "new" });
+    });
+
+    it("never steals a session that already has a live channel", () => {
+      const { core } = makeCore();
+      core.applyHook(hook("SessionStart", "old", CWD));
+      core.applyHook(hook("SessionEnd", "old", CWD));
+      core.applyHook(hook("SessionStart", "new", CWD));
+      const owner = new FakeLink();
+      assert.deepEqual(core.channelHello(owner, { channel_id: "owner", cwd: CWD }), { ok: true, sessionId: "new" });
+      const stale = new FakeLink();
+      assert.deepEqual(core.channelHello(stale, { channel_id: "stale", cwd: CWD, session_id: "old" }), { ok: true });
+      core.applyHook(hook("UserPromptSubmit", "new", CWD));
+      assert.equal(core.instruct("new", "x").ok, true);
+      assert.equal(owner.last()?.type, "instruction");
+      assert.equal(stale.sent.length, 0);
+    });
+
+    it("reconnect after /clear with the old id keeps the binding to the new session", () => {
+      const c = clock();
+      const { core } = makeCore(c.now);
+      core.applyHook(hook("SessionStart", "old", CWD));
+      const a = new FakeLink();
+      core.channelHello(a, { channel_id: "proc-1", cwd: CWD, session_id: "old" });
+      core.applyHook(hook("SessionEnd", "old", CWD, { reason: "clear" }));
+      core.applyHook(hook("SessionStart", "new", CWD, { source: "clear" }));
+      assert.equal(core.getSession("new")?.controllable, true);
+      // Another unbound live session in the same cwd, more recently updated.
+      c.advance(5);
+      core.applyHook(hook("SessionStart", "other", CWD));
+      const b = new FakeLink();
+      const out = core.channelHello(b, { channel_id: "proc-1", cwd: CWD, session_id: "old" });
+      assert.deepEqual(out, { ok: true, sessionId: "new" }, "inherits the replaced connection's session");
+      assert.equal(a.closed?.code, 4001);
+    });
+
+    it("a live named session still binds exactly and is refused when it has a channel", () => {
+      const { core } = makeCore();
+      core.applyHook(hook("SessionStart", "s1", CWD));
+      core.channelHello(new FakeLink(), { channel_id: "c1", cwd: CWD, session_id: "s1" });
+      const out = core.channelHello(new FakeLink(), { channel_id: "c2", cwd: CWD, session_id: "s1" });
+      assert.equal((out as any).code, 4009);
+    });
   });
 
   it("allows one channel per session", () => {

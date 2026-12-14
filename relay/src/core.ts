@@ -40,8 +40,10 @@ interface ChannelRec {
   link: ChannelLink;
   channelId: string;
   cwd: string;
-  /** session_id from hello; cleared once that session ends. */
+  /** Unknown session_id from hello, preferred when its hook arrives; cleared when released. */
   wanted?: string;
+  /** Bound by the cwd fallback although hello named another (unknown/ended) session. */
+  fallback: boolean;
   /** Bound session, if any. */
   sessionId?: string;
 }
@@ -84,6 +86,8 @@ const KNOWN_EVENTS = new Set([
   "Notification",
   "PostToolUse",
   "PostToolUseFailure",
+  "PermissionDenied",
+  "Interrupt",
   "Stop",
   "StopFailure",
   "SessionEnd",
@@ -303,8 +307,20 @@ export class RelayCore {
         // Other notification types: no state change.
         break;
       }
+      case "Interrupt": {
+        // The turn was stopped (Esc, a denial, a rewind...). Stop does not
+        // fire, so without this the session would stay "working". The
+        // session now waits for the next prompt. No alert: in the common
+        // case the user did it themselves.
+        this.#clearPending(r);
+        if (r.state !== "ended") r.state = "idle";
+        break;
+      }
       case "PostToolUse":
-      case "PostToolUseFailure": {
+      case "PostToolUseFailure":
+      case "PermissionDenied": {
+        // PermissionDenied: the auto-mode classifier refused the call and
+        // Claude carries on.
         const tool = payload.tool_name;
         // A parallel tool finishing must not clear a prompt for another tool.
         if (r.pending_permission && r.pending_permission.tool_name !== tool) break;
@@ -365,28 +381,32 @@ export class RelayCore {
       old.link.close(4001, "replaced by a newer connection");
     }
 
+    const named = hello.session_id ? this.#sessions.get(hello.session_id) : undefined;
     const rec: ChannelRec = {
       link,
       channelId: hello.channel_id,
       cwd: hello.cwd,
-      wanted: hello.session_id,
+      // Remember an unknown session id (its first hook may still be on the
+      // way, or the relay restarted); an ended one is useless.
+      wanted: hello.session_id && !named ? hello.session_id : undefined,
+      fallback: false,
     };
 
     let target: SessionRec | undefined;
-    if (hello.session_id) {
-      const r = this.#sessions.get(hello.session_id);
-      if (r && r.state !== "ended") {
-        if (r.channel) {
-          return { ok: false, code: 4009, message: "session already has a channel" };
-        }
-        target = r;
+    if (named && named.state !== "ended") {
+      // Rule 1: a live named session. Never take it from another channel.
+      if (named.channel) {
+        return { ok: false, code: 4009, message: "session already has a channel" };
       }
-    } else if (inherit) {
-      const r = this.#sessions.get(inherit);
-      if (r && r.state !== "ended" && !r.channel) target = r;
-    }
-    if (!target && !hello.session_id) {
-      target = this.#bestForCwd(hello.cwd);
+      target = named;
+    } else {
+      // Rule 2: no session_id, or it names an ended/unknown session (the
+      // channel process keeps the id it was spawned with, so after /clear a
+      // reconnect sends a dead id). Use the binding of the connection this
+      // one replaces, else the cwd rule. Only unbound sessions qualify.
+      const prev = inherit ? this.#sessions.get(inherit) : undefined;
+      target = prev && prev.state !== "ended" && !prev.channel ? prev : this.#bestForCwd(hello.cwd);
+      if (target && hello.session_id && target.session_id !== hello.session_id) rec.fallback = true;
     }
 
     if (!target) {
@@ -415,21 +435,36 @@ export class RelayCore {
     return best;
   }
 
-  /** Bind a held channel to a session that just received a hook. */
+  /**
+   * A live session without a channel just received a hook: give it a channel.
+   * 1. A channel whose hello named this session, if it is held or only bound
+   *    by fallback elsewhere (it moves here: the explicit id wins).
+   * 2. Otherwise the oldest held channel for the same cwd.
+   */
   #bindPendingTo(r: SessionRec, hookCwd: string | undefined): void {
-    const held = [...this.#channels].filter((c) => !c.sessionId);
-    const exact = held.find((c) => c.wanted === r.session_id);
-    const byCwd = held.find(
-      (c) => c.wanted === undefined && (c.cwd === r.cwd || (hookCwd !== undefined && c.cwd === hookCwd)),
+    const all = [...this.#channels];
+    const exact = all.find((c) => c.wanted === r.session_id && (!c.sessionId || c.fallback));
+    if (exact) {
+      const from = exact.sessionId ? this.#sessions.get(exact.sessionId) : undefined;
+      if (from && from.channel === exact) {
+        this.#unbind(from, false);
+        from.updated_at = this.#now();
+        this.#changed(from);
+      }
+      this.#bind(r, exact, true, false);
+      return;
+    }
+    const byCwd = all.find(
+      (c) => !c.sessionId && (c.cwd === r.cwd || (hookCwd !== undefined && c.cwd === hookCwd)),
     );
-    const pick = exact ?? byCwd;
-    if (pick) this.#bind(r, pick, true);
+    if (byCwd) this.#bind(r, byCwd, true, byCwd.wanted !== undefined);
   }
 
-  #bind(r: SessionRec, c: ChannelRec, announce = false): void {
+  #bind(r: SessionRec, c: ChannelRec, announce = false, fallback = c.fallback): void {
     r.channel = c;
     c.sessionId = r.session_id;
-    this.#log(`channel ${shortId(c.channelId)} bound to session ${shortId(r.session_id)}`);
+    c.fallback = fallback;
+    this.#log(`channel ${shortId(c.channelId)} bound to session ${shortId(r.session_id)}${fallback ? " (fallback)" : ""}`);
     if (announce) {
       // Late binding: tell the plugin which session it now serves.
       c.link.send({ type: "hello_ok", session_id: r.session_id });
@@ -445,6 +480,7 @@ export class RelayCore {
     if (!c) return;
     delete r.channel;
     delete c.sessionId;
+    c.fallback = false;
     if (keepHeld) {
       c.wanted = undefined;
       c.link.send({ type: "hello_ok" });
