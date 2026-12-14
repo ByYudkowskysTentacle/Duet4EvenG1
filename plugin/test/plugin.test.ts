@@ -17,8 +17,11 @@ const REQUIRED_EVENTS = [
   "UserPromptSubmit",
   "Notification",
   "PostToolUse",
+  "PostToolUseFailure",
+  "PermissionDenied",
   "Stop",
   "StopFailure",
+  "Interrupt",
   "SessionEnd",
 ];
 const CONFIGURE = join(PLUGIN_ROOT, "scripts", "configure-hooks.mjs");

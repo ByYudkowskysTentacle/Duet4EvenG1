@@ -68,6 +68,36 @@
         ]
       }
     ],
+    "PostToolUseFailure": {
+      "hooks": [
+        {
+          "type": "http",
+          "url": "__G1_RELAY_URL__/v1/hooks",
+          "timeout": 3,
+          "headers": {
+            "Authorization": "Bearer ${G1_COMPUTER_TOKEN}"
+          },
+          "allowedEnvVars": [
+            "G1_COMPUTER_TOKEN"
+          ]
+        }
+      ]
+    },
+    "PermissionDenied": {
+      "hooks": [
+        {
+          "type": "http",
+          "url": "__G1_RELAY_URL__/v1/hooks",
+          "timeout": 3,
+          "headers": {
+            "Authorization": "Bearer ${G1_COMPUTER_TOKEN}"
+          },
+          "allowedEnvVars": [
+            "G1_COMPUTER_TOKEN"
+          ]
+        }
+      ]
+    },
     "Stop": [
       {
         "hooks": [
@@ -102,6 +132,21 @@
         ]
       }
     ],
+    "Interrupt": {
+      "hooks": [
+        {
+          "type": "http",
+          "url": "__G1_RELAY_URL__/v1/hooks",
+          "timeout": 3,
+          "headers": {
+            "Authorization": "Bearer ${G1_COMPUTER_TOKEN}"
+          },
+          "allowedEnvVars": [
+            "G1_COMPUTER_TOKEN"
+          ]
+        }
+      ]
+    },
     "SessionEnd": [
       {
         "hooks": [

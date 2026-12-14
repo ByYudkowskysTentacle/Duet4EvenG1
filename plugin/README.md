@@ -34,7 +34,7 @@ claude plugin install g1@g1-local
 
 Because the marketplace is a local folder, Claude Code loads the plugin in place from this directory, so `hooks/hooks.json` and `dist/channel.cjs` are read from here at every session start. No `npm install` is needed to run it: `dist/channel.cjs` is a self-contained bundle. You need `npm ci` only to rebuild or run the tests.
 
-Check the result with `claude plugin validate .claude-plugin/plugin.json`: it should list six `http` hooks and one `SessionStart command` hook pointing at your relay, and the `g1` MCP server.
+Check the result with `claude plugin validate .claude-plugin/plugin.json`: it should list nine `http` hooks and one `SessionStart command` hook pointing at your relay, and the `g1` MCP server.
 
 ### Environment variables
 
@@ -65,7 +65,7 @@ claude --dangerously-load-development-channels plugin:g1@g1-local
 
 ## How it behaves
 
-**Hooks** (`hooks/hooks.template.json`): `UserPromptSubmit`, `Notification`, `PostToolUse`, `Stop`, `StopFailure` and `SessionEnd` are `type: "http"` hooks that POST the unchanged hook payload to `<relay>/v1/hooks`. `SessionStart` is an `async` command hook running `scripts/post-hook.mjs`, because Claude Code runs only command and MCP-tool hooks on that event. All are observers: no `onFailure`, timeouts of 3 s (1 s for `SessionEnd`, which shares a 1.5 s budget), and a failed or unreachable relay is a non-blocking error that Claude Code ignores. If the relay host accepts connections but never answers, each hook can delay the session by up to its timeout; a refused connection costs nothing noticeable.
+**Hooks** (`hooks/hooks.template.json`): `UserPromptSubmit`, `Notification`, `PostToolUse`, `PostToolUseFailure`, `PermissionDenied`, `Stop`, `StopFailure`, `Interrupt` (needs Claude Code 2.1.335 or later; fires when you press `Esc`, since `Stop` does not) and `SessionEnd` are `type: "http"` hooks that POST the unchanged hook payload to `<relay>/v1/hooks`. `SessionStart` is an `async` command hook running `scripts/post-hook.mjs`, because Claude Code runs only command and MCP-tool hooks on that event. All are observers: no `onFailure`, timeouts of 3 s (1 s for `SessionEnd`, which shares a 1.5 s budget), and a failed or unreachable relay is a non-blocking error that Claude Code ignores. If the relay host accepts connections but never answers, each hook can delay the session by up to its timeout; a refused connection costs nothing noticeable.
 
 **Channel server** (`src/`, bundled to `dist/channel.cjs`):
 
